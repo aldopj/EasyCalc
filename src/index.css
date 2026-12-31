@@ -667,6 +667,87 @@ body {
   font-family: 'SF Mono', ui-monospace, Menlo, monospace;
 }
 
+.result-left-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.resolution-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--accent-blue);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  border-radius: 0.42rem;
+  padding: 0.24rem 0.48rem;
+  min-block-size: 1.7rem;
+  font-family: 'SF Mono', ui-monospace, Menlo, monospace;
+  font-size: 0.74rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, transform 0.06s ease;
+}
+
+.resolution-pill-btn:hover {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: rgba(56, 189, 248, 0.6);
+}
+
+.resolution-pill-btn:active {
+  transform: scale(0.96);
+}
+
+.resolution-pill-btn.open {
+  background: var(--wood-primary);
+  color: #fff;
+  border-color: var(--wood-light);
+}
+
+.resolution-pill-caret {
+  font-size: 0.64rem;
+  transition: transform 0.14s ease;
+}
+
+.resolution-pill-btn.open .resolution-pill-caret {
+  transform: rotate(180deg);
+}
+
+.dual-readout-btn {
+  background: transparent;
+  border: none;
+  border-radius: 0.32rem;
+  padding: 0.18rem 0.28rem;
+  margin-inline-start: -0.15rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-family: 'SF Mono', ui-monospace, Menlo, monospace;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+
+.dual-readout-btn:hover,
+.dual-readout-btn:active {
+  color: #e2e8f0;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.dual-readout-btn.copied {
+  color: #4ade80;
+}
+
 .result-exact-inline {
   font-size: 0.76rem;
   font-weight: 500;
@@ -689,6 +770,46 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
   text-align: right;
+}
+
+/* Inline Resolution Quick-Picker Popover */
+.resolution-picker-popover {
+  position: absolute;
+  top: calc(100% + 0.375rem);
+  left: 0;
+  right: 0;
+  background: #1b202c;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 0.75rem;
+  padding: 0.75rem 0.85rem 0.85rem;
+  z-index: 36;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.75);
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.resolution-picker-grid {
+  display: grid;
+  gap: 0.375rem;
+}
+
+.resolution-picker-grid.cols-6 {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.resolution-picker-grid.cols-5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.resolution-option-btn {
+  padding: 0.55rem 0.25rem;
+  min-block-size: 2.6rem;
+  border-radius: 0.5rem;
+  font-family: 'SF Mono', ui-monospace, Menlo, monospace;
+  font-size: 0.84rem;
+  font-weight: 700;
+  text-align: center;
 }
 
 /* Stacked Fraction Typography */
@@ -1497,6 +1618,13 @@ body {
     height: 1.95rem;
   }
 
+  .resolution-pill-btn {
+    min-block-size: 1.5rem;
+    padding: 0.18rem 0.38rem;
+    font-size: 0.68rem;
+  }
+
+  .dual-readout-btn,
   .result-exact-inline {
     font-size: 0.7rem;
   }
@@ -1872,16 +2000,262 @@ body {
   font-size: 0.96rem;
 }
 
+/* Equal Spacing & Layout Marks Mode */
+.spacing-card {
+  gap: 0.75rem;
+}
+
+.spacing-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.spacing-title {
+  font-size: 1.08rem;
+  font-weight: 800;
+  color: var(--wood-light);
+}
+
+.spacing-subtitle {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  margin-top: 0.12rem;
+}
+
+.spacing-mode-toggle,
+.spacing-mark-toggle {
+  display: inline-flex;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.spacing-inputs-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.spacing-mono-input {
+  font-family: 'SF Mono', ui-monospace, Menlo, monospace;
+  font-weight: 700;
+  min-width: 0;
+  width: 100%;
+}
+
+.spacing-vars-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.spacing-var-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.spacing-var-chip {
+  background: #1d2432;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: 0.5rem;
+  padding: 0.32rem 0.6rem;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  cursor: pointer;
+  transition: transform 0.08s ease, border-color 0.12s ease;
+}
+
+.spacing-var-chip:active {
+  transform: scale(0.96);
+}
+
+.spacing-var-chip-name {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--wood-light);
+}
+
+.spacing-var-chip-val {
+  font-size: 0.74rem;
+  font-family: 'SF Mono', ui-monospace, Menlo, monospace;
+  color: var(--text-muted);
+}
+
+.spacing-diagram-card {
+  background: #0e1117;
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  border-radius: 0.68rem;
+  padding: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.spacing-invalid-msg {
+  text-align: center;
+  color: #f87171;
+  font-size: 0.88rem;
+  font-weight: 600;
+  padding: 1rem 0.5rem;
+}
+
+.spacing-gap-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.spacing-gap-value {
+  font-size: 1.55rem;
+  font-weight: 800;
+  color: var(--wood-light);
+  font-family: 'SF Mono', ui-monospace, Menlo, monospace;
+  line-height: 1.15;
+}
+
+.spacing-gap-meta {
+  text-align: right;
+  font-family: 'SF Mono', ui-monospace, Menlo, monospace;
+}
+
+.spacing-gap-cross {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--accent-blue);
+}
+
+.spacing-gap-oc {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  margin-top: 0.12rem;
+}
+
+.spacing-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.spacing-marks-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.spacing-marks-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.spacing-marks-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.spacing-mark-chip {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.5rem;
+  padding: 0.42rem 0.68rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-family: 'SF Mono', ui-monospace, Menlo, monospace;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.06s ease;
+}
+
+.spacing-mark-chip:hover {
+  background: #272d3a;
+}
+
+.spacing-mark-chip:active {
+  transform: scale(0.96);
+}
+
+.spacing-mark-chip.checked {
+  background: rgba(22, 163, 74, 0.16);
+  border-color: rgba(74, 222, 128, 0.5);
+}
+
+.spacing-mark-idx {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.spacing-mark-chip.checked .spacing-mark-idx {
+  color: #4ade80;
+}
+
+.spacing-mark-val {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--accent-blue);
+}
+
+.spacing-mark-chip.checked .spacing-mark-val {
+  color: #86efac;
+  text-decoration: line-through;
+}
+
+.spacing-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.spacing-footer-meta {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  font-family: 'SF Mono', ui-monospace, Menlo, monospace;
+}
+
+.spacing-footer-meta.saved {
+  color: #4ade80;
+  font-weight: 600;
+}
+
+.spacing-save-btn {
+  padding: 0.48rem 0.9rem;
+  font-size: 0.84rem;
+}
+
+@media (max-width: 420px) {
+  .spacing-inputs-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .spacing-inputs-grid > :first-child {
+    grid-column: span 2;
+  }
+}
+
 @media (pointer: coarse) {
   .var-picker-popover button,
   .var-picker-popover input,
+  .resolution-picker-popover button,
   .tape-naming-panel button,
   .tape-naming-panel input,
   .settings-dialog button,
   .settings-dialog select,
   .project-explorer-dialog button,
   .project-explorer-dialog input,
-  .sheet-item-actions button {
+  .sheet-item-actions button,
+  .spacing-card button {
     min-block-size: 44px;
   }
 
