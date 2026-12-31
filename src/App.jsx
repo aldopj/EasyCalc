@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import Calculator from './components/Calculator';
 import BoardFootEstimator from './components/BoardFootEstimator';
+import EqualSpacingCalculator from './components/EqualSpacingCalculator';
 import ReferenceChart from './components/ReferenceChart';
 import ProjectExplorerDialog from './components/ProjectExplorerDialog';
 import SettingsDialog from './components/SettingsDialog';
@@ -135,6 +136,32 @@ export default function App() {
     [activeProjectId, activeSettings, projects]
   );
 
+  const handleSaveSpacingToNotes = useCallback(
+    ({ expr, result, qty, marksSummary }) => {
+      if (!activeProject || !qty) return;
+      const existingNotes = Array.isArray(activeProjectData?.notes)
+        ? activeProjectData.notes
+        : [];
+      const existingVars = activeProjectData?.variables || {};
+      const existingFreeflow = activeProjectData?.freeflowNotes || '';
+      const newNote = {
+        id: Date.now(),
+        expr,
+        result,
+        qty,
+        varName: null,
+      };
+      const nextNotes = [newNote, ...existingNotes.slice(0, 199)];
+      const nextFreeflow = marksSummary
+        ? existingFreeflow.trim()
+          ? `${existingFreeflow.trimEnd()}\n${marksSummary}`
+          : marksSummary
+        : existingFreeflow;
+      handleSaveProjectData(nextNotes, existingVars, nextFreeflow);
+    },
+    [activeProject, activeProjectData, handleSaveProjectData]
+  );
+
   return (
     <>
       <header className="app-header">
@@ -223,6 +250,7 @@ export default function App() {
           onChange={(e) => setActiveTab(e.target.value)}
         >
           <option value="calc">📏 Calculator</option>
+          <option value="spacing">🪜 Equal Spacing</option>
           <option value="bf">🪵 Board Feet</option>
           <option value="chart">📐 Fraction Chart</option>
         </select>
@@ -240,7 +268,28 @@ export default function App() {
             initialVariables={activeProjectData.variables}
             initialFreeflowNotes={activeProjectData.freeflowNotes || ''}
             onSaveProjectData={handleSaveProjectData}
+            onChangePrecision={(nextPrecision) =>
+              handleUpdateProjectSettings(activeProject.id, {
+                precision: nextPrecision,
+              })
+            }
+            onChangeDecimalPlaces={(nextDecimals) =>
+              handleUpdateProjectSettings(activeProject.id, {
+                decimalPlaces: nextDecimals,
+              })
+            }
             onOpenProjectExplorer={() => setIsExplorerOpen(true)}
+          />
+        )}
+        {activeTab === 'spacing' && (
+          <EqualSpacingCalculator
+            key={activeProject.id}
+            projectName={activeProject.name}
+            baseUnit={activeSettings.baseUnit}
+            precision={activeSettings.precision}
+            decimalPlaces={activeSettings.decimalPlaces}
+            variables={activeProjectData.variables}
+            onSaveSpacingToNotes={handleSaveSpacingToNotes}
           />
         )}
         {activeTab === 'bf' && <BoardFootEstimator />}

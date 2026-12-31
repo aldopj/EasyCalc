@@ -12,7 +12,16 @@ import {
   formatQuantity,
   convertDimensionlessToActiveUnit,
 } from '../utils/parser';
+import { PRECISIONS, isFractionalBaseUnit } from './SettingsDialog';
 import { triggerHaptic } from '../utils/haptics';
+
+const QUICK_DECIMAL_OPTIONS = [
+  { value: 0, label: '1' },
+  { value: 1, label: '0.1' },
+  { value: 2, label: '0.01' },
+  { value: 3, label: '0.001' },
+  { value: 4, label: '0.0001' },
+];
 
 const QUICK_FRACTIONS = [
   '1/2',
@@ -66,6 +75,48 @@ function gcd(a, b) {
     x = t;
   }
   return x || 1;
+}
+
+function formatCrossSystemReadout(qty, baseUnit, precision, exactDec) {
+  if (!qty || typeof qty.value !== 'number' || !Number.isFinite(qty.value)) {
+    return exactDec || '';
+  }
+  if (qty.dimension !== 1) {
+    return exactDec || '';
+  }
+  const isMetric = baseUnit === 'mm' || baseUnit === 'cm' || baseUnit === 'm';
+  if (isMetric) {
+    const imp = formatQuantity(qty, 'in-fractional', precision || 16);
+    return `${imp.isApproximate ? '≈ ' : '· '}${imp.formatted}`;
+  }
+  const mmVal = qty.value * 25.4;
+  return `· ${mmVal.toFixed(1)} mm`;
+}
+
+async function copyTextToClipboard(text) {
+  if (!text) return false;
+  try {
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -420,6 +471,8 @@ export default function Calculator({
   initialVariables = {},
   initialFreeflowNotes = '',
   onSaveProjectData,
+  onChangePrecision,
+  onChangeDecimalPlaces,
   onOpenProjectExplorer,
 }) {
   const [expression, setExpression] = useState('');
@@ -437,9 +490,12 @@ export default function Calculator({
     typeof initialFreeflowNotes === 'string' ? initialFreeflowNotes : ''
   );
   const freeflowNotesId = useId();
+  const resolutionPopoverId = useId();
 
   const [isTapeOpen, setIsTapeOpen] = useState(false);
   const [isVarPickerOpen, setIsVarPickerOpen] = useState(false);
+  const [isResolutionPickerOpen, setIsResolutionPickerOpen] = useState(false);
+  const [didCopyResult, setDidCopyResult] = useState(false);
   const [customAssignInput, setCustomAssignInput] = useState('');
   const hasCustomVarName = Boolean(customAssignInput.split('=')[0].trim());
   const [namingItemId, setNamingItemId] = useState(null);
@@ -448,6 +504,8 @@ export default function Calculator({
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const [showCommitError, setShowCommitError] = useState(false);
   const [isRulerDragging, setIsRulerDragging] = useState(false);
+  const displayCardRef = useRef(null);
+  const copyResetTimerRef = useRef(null);
   const gestureStartY = useRef(null);
   const didDragRef = useRef(false);
   const lastCommittedExprRef = useRef(null);
@@ -458,6 +516,44 @@ export default function Calculator({
   const committedFormattedRef = useRef(null);
   const rulerTrackRef = useRef(null);
   const rulerDragRef = useRef(null);
+
+  const usesFractions = isFractionalBaseUnit(baseUnit);
+  const resolutionPillLabel = usesFractions
+    ? `1/${precision}"`
+    : decimalPlaces === 0
+    ? '1'
+    : `0.${'0'.repeat(decimalPlaces - 1)}1`;
+
+  useEffect(() => {
+    return () => {
+      if (copyResetTimerRef.current) {
+        clearTimeout(copyResetTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isResolutionPickerOpen) return undefined;
+    const handlePointerDownOutside = (event) => {
+      if (
+        displayCardRef.current &&
+        !displayCardRef.current.contains(event.target)
+      ) {
+        setIsResolutionPickerOpen(false);
+      }
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        setIsResolutionPickerOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDownOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDownOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isResolutionPickerOpen]);
 
   const lastPersistedRef = useRef(null);
   if (!lastPersistedRef.current) {
@@ -589,6 +685,44 @@ export default function Calculator({
     setCommittedQty(null);
   }, []);
 
+  const formatNoteResult = useCallback(
+    (item) => {
+      if (!item?.qty || typeof item.qty.value !== 'number') {
+        return item?.result || '';
+      }
+      return formatQuantity(item.qty, baseUnit, precision, decimalPlaces)
+        .formatted;
+    },
+    [baseUnit, precision, decimalPlaces]
+  );
+
+  const dualReadoutText = useMemo(
+    () =>
+      formatCrossSystemReadout(
+        displayedEval.qty,
+        baseUnit,
+        precision,
+        displayedEval.exactDec
+      ),
+    [displayedEval.qty, displayedEval.exactDec, baseUnit, precision]
+  );
+
+  const handleCopyResult = useCallback(async () => {
+    const textToCopy = displayedEval?.formatted;
+    if (!textToCopy) return;
+    triggerHaptic(8);
+    const copied = await copyTextToClipboard(textToCopy);
+    if (copied) {
+      setDidCopyResult(true);
+      if (copyResetTimerRef.current) {
+        clearTimeout(copyResetTimerRef.current);
+      }
+      copyResetTimerRef.current = setTimeout(() => {
+        setDidCopyResult(false);
+      }, 1200);
+    }
+  }, [displayedEval?.formatted]);
+
   const rulerData = useMemo(
     () => computeRulerData(displayedEval.qty, baseUnit, precision, decimalPlaces),
     [displayedEval.qty, baseUnit, precision, decimalPlaces]
@@ -603,6 +737,7 @@ export default function Calculator({
     lastCommittedExprRef.current = null;
     setShowCommitError(false);
     setIsVarPickerOpen(false);
+    setIsResolutionPickerOpen(false);
     const isBinaryOperator =
       token === ' + ' ||
       token === ' - ' ||
@@ -893,6 +1028,7 @@ export default function Calculator({
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       e.preventDefault();
       e.currentTarget.setPointerCapture?.(e.pointerId);
+      setIsResolutionPickerOpen(false);
       rulerDragRef.current = buildRulerDragContext(
         expressionRef.current,
         baseUnit
@@ -1037,6 +1173,7 @@ export default function Calculator({
     expressionRef.current = '';
     setExpression('');
     setIsVarPickerOpen(false);
+    setIsResolutionPickerOpen(false);
   }, [clearCommittedResult]);
 
   const assignVariableToHistoryItem = (itemId, rawName) => {
@@ -1197,6 +1334,7 @@ export default function Calculator({
     expressionRef.current = '';
     setExpression('');
     setIsVarPickerOpen(false);
+    setIsResolutionPickerOpen(false);
   };
 
   const evaluateCommitRef = useRef(handleEvaluateCommit);
@@ -1255,7 +1393,7 @@ export default function Calculator({
     <div className="calc-stage">
       <div className="calc-main-scroll">
         {/* Main Live Calculator Display (Option C: Live Paper Tape + Inline Insert + Stacked Result + Visual Ruler) */}
-        <div className="display-card">
+        <div ref={displayCardRef} className="display-card">
           {/* Live Mini Paper Tape (Last 2 saved notes, tappable to reuse) */}
           <div className="mini-paper-tape" aria-label="Recent saved notes">
             {recentTapeNotes.length === 0 ? (
@@ -1270,6 +1408,7 @@ export default function Calculator({
                   className="mini-tape-row"
                   onClick={() => {
                     triggerHaptic(8);
+                    setIsResolutionPickerOpen(false);
                     if (item.varName) {
                       insertVariableIntoExpression(item.varName);
                     } else {
@@ -1294,7 +1433,9 @@ export default function Calculator({
                     <span className="mini-tape-eq" aria-hidden="true">
                       =
                     </span>
-                    <strong className="mini-tape-res">{item.result}</strong>
+                    <strong className="mini-tape-res">
+                      {formatNoteResult(item)}
+                    </strong>
                   </span>
                 </button>
               ))
@@ -1318,6 +1459,7 @@ export default function Calculator({
               }`}
               onClick={() => {
                 triggerHaptic(8);
+                setIsResolutionPickerOpen(false);
                 setIsVarPickerOpen((prev) => !prev);
               }}
               title="Insert variable or set a named variable"
@@ -1437,13 +1579,57 @@ export default function Calculator({
           )}
 
           <div className="result-main" data-testid="calc-result">
-            <span className="result-exact-inline">
-              {!evaluation.ok && showCommitError
-                ? 'Complete the expression or tap ⌫'
-                : displayedEval.assignedVar
-                ? `Tap = to save [${displayedEval.assignedVar}] (${displayedEval.exactDec})`
-                : `Exact: ${displayedEval.exactDec}`}
-            </span>
+            <div className="result-left-controls">
+              <button
+                type="button"
+                className={`resolution-pill-btn${
+                  isResolutionPickerOpen ? ' open' : ''
+                }`}
+                aria-expanded={isResolutionPickerOpen}
+                aria-controls={resolutionPopoverId}
+                aria-label={
+                  usesFractions
+                    ? `Fraction snap resolution: ${resolutionPillLabel}. Tap to change.`
+                    : `Decimal resolution: ${resolutionPillLabel}. Tap to change.`
+                }
+                title={
+                  usesFractions
+                    ? 'Change fraction snap resolution'
+                    : 'Change decimal resolution'
+                }
+                onClick={() => {
+                  triggerHaptic(8);
+                  setIsVarPickerOpen(false);
+                  setIsResolutionPickerOpen((prev) => !prev);
+                }}
+              >
+                <span>{resolutionPillLabel}</span>
+                <span className="resolution-pill-caret" aria-hidden="true">
+                  ▾
+                </span>
+              </button>
+
+              {!evaluation.ok && showCommitError ? (
+                <span className="result-exact-inline">
+                  Complete the expression or tap ⌫
+                </span>
+              ) : displayedEval.assignedVar ? (
+                <span className="result-exact-inline">
+                  Tap = to save [{displayedEval.assignedVar}]
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className={`dual-readout-btn${didCopyResult ? ' copied' : ''}`}
+                  onClick={handleCopyResult}
+                  aria-label={`Copy result ${displayedEval.formatted}`}
+                  title={`Tap to copy ${displayedEval.formatted} (Exact: ${displayedEval.exactDec})`}
+                >
+                  {didCopyResult ? '✓ Copied' : dualReadoutText}
+                </button>
+              )}
+            </div>
+
             <span className="result-main-inner">
               {!evaluation.ok && showCommitError ? (
                 <span style={{ fontSize: '0.98rem', color: 'var(--text-muted)' }}>
@@ -1462,6 +1648,80 @@ export default function Calculator({
               )}
             </span>
           </div>
+
+          {/* Inline Single-Row Resolution Quick-Picker Popover */}
+          {isResolutionPickerOpen && (
+            <div
+              id={resolutionPopoverId}
+              className="resolution-picker-popover"
+              role="region"
+              aria-label={
+                usesFractions
+                  ? 'Fraction Snap Resolution'
+                  : 'Decimal Resolution'
+              }
+            >
+              <div className="var-popover-header">
+                <span>
+                  {usesFractions
+                    ? 'Fraction Snap Resolution'
+                    : 'Decimal Resolution'}
+                </span>
+                <button
+                  type="button"
+                  className="popover-close-btn"
+                  aria-label="Close resolution picker"
+                  onClick={() => {
+                    triggerHaptic(8);
+                    setIsResolutionPickerOpen(false);
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+              {usesFractions ? (
+                <div className="resolution-picker-grid cols-6">
+                  {PRECISIONS.map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      className={`pill-btn resolution-option-btn${
+                        precision === p ? ' active' : ''
+                      }`}
+                      aria-pressed={precision === p}
+                      onClick={() => {
+                        triggerHaptic(8);
+                        onChangePrecision?.(p);
+                        setIsResolutionPickerOpen(false);
+                      }}
+                    >
+                      1/{p}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="resolution-picker-grid cols-5">
+                  {QUICK_DECIMAL_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      className={`pill-btn resolution-option-btn${
+                        decimalPlaces === opt.value ? ' active' : ''
+                      }`}
+                      aria-pressed={decimalPlaces === opt.value}
+                      onClick={() => {
+                        triggerHaptic(8);
+                        onChangeDecimalPlaces?.(opt.value);
+                        setIsResolutionPickerOpen(false);
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Interactive Visual 1-Inch / 10mm Tape Measure Scale */}
           <div
@@ -1573,7 +1833,7 @@ export default function Calculator({
             {!isTapeOpen && history[0] ? (
               <span className="tape-latest-preview">
                 Latest: {history[0].varName ? `[${history[0].varName}] ` : ''}
-                {history[0].result}
+                {formatNoteResult(history[0])}
               </span>
             ) : (
               <span className="drawer-hint">
@@ -1618,6 +1878,7 @@ export default function Calculator({
             ) : (
               history.map((item, idx) => {
                 const isNaming = namingItemId === item.id;
+                const liveResult = formatNoteResult(item);
                 return (
                   <div key={item.id || idx} className="sheet-item-card">
                     <div
@@ -1641,7 +1902,7 @@ export default function Calculator({
                             </span>
                           )}
                           <span className="sheet-item-res">
-                            {item.varName ? `= ${item.result}` : item.result}
+                            {item.varName ? `= ${liveResult}` : liveResult}
                           </span>
                         </div>
                         <div className="sheet-item-expr">{item.expr}</div>
