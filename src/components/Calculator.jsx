@@ -35,7 +35,13 @@ const UNITS = [
   { label: 'mm', token: 'mm ' },
   { label: 'cm', token: 'cm ' },
   { label: 'm', token: 'm ' },
-  { label: 'Space', token: ' ' },
+  {
+    label: 'x/y',
+    token: '/',
+    isFractionSlash: true,
+    ariaLabel: 'Fraction slash',
+    title: 'Enter fraction (e.g. 1 in 1 x/y 2)',
+  },
 ];
 
 const VAR_PRESETS = [
@@ -50,6 +56,193 @@ const VAR_PRESETS = [
   'Dado',
   'Reveal',
 ];
+
+function gcd(a, b) {
+  let x = Math.abs(a);
+  let y = Math.abs(b);
+  while (y) {
+    const t = y;
+    y = x % y;
+    x = t;
+  }
+  return x || 1;
+}
+
+/**
+ * Renders fractional measurements (e.g. `57 5/8"`, `2' 6 1/2"`, `3/4"`)
+ * with stacked numerator/denominator typography for Option C's display panel.
+ */
+function renderStackedValue(formatted) {
+  if (typeof formatted !== 'string') return formatted;
+  const match = formatted.match(/^(.*?)(\d+)\/(\d+)("?)$/);
+  if (!match) return formatted;
+  const [, rawPrefix, num, den, suffix] = match;
+  const prefix = rawPrefix.replace(/\s+$/, '');
+  const needsGap = prefix.length > 0 && prefix !== '-';
+  return (
+    <>
+      {prefix}
+      <span className={`stacked-frac${needsGap ? ' has-prefix' : ''}`}>
+        <span className="stacked-frac-num">{num}</span>
+        <span className="sr-only">/</span>
+        <span className="stacked-frac-den">{den}</span>
+      </span>
+      {suffix}
+    </>
+  );
+}
+
+function formatWholeInchesLabel(wholeInches, baseUnit, sign) {
+  if (baseUnit === 'ft-in') {
+    const feet = Math.floor(wholeInches / 12);
+    const remIn = wholeInches - feet * 12;
+    return feet === 0 ? `${sign}${remIn}"` : `${sign}${feet}' ${remIn}"`;
+  }
+  return `${sign}${wholeInches}"`;
+}
+
+/**
+ * Computes tick layout and marker position for the visual 1-inch (or 10mm) tape ruler.
+ */
+function computeRulerData(qty, baseUnit, precision, decimalPlaces = 1) {
+  const safeQty = qty || { value: 0, dimension: 1 };
+
+  if (safeQty.dimension >= 2) {
+    return {
+      isLength: false,
+      tickCount: 16,
+      ratio: null,
+      activeTick: -1,
+      leftLabel: '0',
+      centerLabel:
+        safeQty.dimension === 2 ? 'Area measurement' : 'Volume / Board Feet',
+      rightLabel: '1',
+      ariaLabel:
+        safeQty.dimension === 2
+          ? 'Visual ruler inactive for area measurement'
+          : 'Visual ruler inactive for volume measurement',
+    };
+  }
+
+  const lengthQty =
+    safeQty.dimension === 0
+      ? convertDimensionlessToActiveUnit(safeQty, baseUnit)
+      : safeQty;
+  const inches = Number.isFinite(lengthQty.value) ? lengthQty.value : 0;
+  const sign = inches < 0 ? '-' : '';
+
+  if (baseUnit === 'mm' || baseUnit === 'cm' || baseUnit === 'm') {
+    const totalMm = Math.abs(inches * 25.4);
+    const baseTenMm = Math.floor(totalMm / 10) * 10;
+    const remMm = totalMm - baseTenMm;
+    const ratio = Math.min(1, Math.max(0, remMm / 10));
+    const nearestTick = Math.round(ratio * 10);
+    const activeTick =
+      Math.abs(ratio * 10 - nearestTick) < 0.08 ? nearestTick : -1;
+
+    const leftLabel =
+      baseUnit === 'cm'
+        ? `${sign}${(baseTenMm / 10).toFixed(0)} cm`
+        : `${sign}${baseTenMm} mm`;
+    const rightLabel =
+      baseUnit === 'cm'
+        ? `${sign}${((baseTenMm + 10) / 10).toFixed(0)} cm`
+        : `${sign}${baseTenMm + 10} mm`;
+    const centerLabel = `${remMm.toFixed(decimalPlaces)} mm`;
+    const mmSubdivisions = decimalPlaces === 0 ? 10 : 100;
+
+    return {
+      isLength: true,
+      isMetric: true,
+      tickCount: 10,
+      ratio,
+      snappedStep: Math.round(ratio * mmSubdivisions),
+      maxStep: mmSubdivisions,
+      activeTick,
+      leftLabel,
+      centerLabel,
+      rightLabel,
+      ariaLabel: `Visual metric ruler at ${centerLabel} between ${leftLabel} and ${rightLabel}`,
+    };
+  }
+
+  const absInches = Math.abs(inches);
+  let whole = Math.floor(absInches);
+  const rawFrac = absInches - whole;
+
+  let ratio = rawFrac;
+  let centerLabel = '';
+
+  if (baseUnit === 'in-decimal') {
+    ratio = Math.min(1, Math.max(0, rawFrac));
+    centerLabel = `${rawFrac.toFixed(decimalPlaces)}"`;
+    const decSubdivisions = decimalPlaces <= 1 ? 10 : 100;
+    const nearestTick = Math.round(ratio * 10);
+    const activeTick =
+      Math.abs(ratio * 10 - nearestTick) < 0.08 ? nearestTick : -1;
+    return {
+      isLength: true,
+      isMetric: false,
+      isDecimalInch: true,
+      tickCount: 10,
+      ratio,
+      snappedStep: Math.round(ratio * decSubdivisions),
+      maxStep: decSubdivisions,
+      activeTick,
+      leftLabel: `${sign}${whole}"`,
+      centerLabel,
+      rightLabel: `${sign}${whole + 1}"`,
+      ariaLabel: `Visual decimal inch ruler at ${centerLabel} between ${sign}${whole}" and ${sign}${whole + 1}"`,
+    };
+  }
+
+  let snappedNum = Math.round(rawFrac * precision);
+  if (snappedNum === precision) {
+    whole += 1;
+    snappedNum = 0;
+  }
+  const fracVal = snappedNum / precision;
+  ratio = fracVal;
+  if (snappedNum === 0) {
+    centerLabel =
+      absInches === 0
+        ? '0" (0.000")'
+        : Math.abs(rawFrac) > 0.0001
+        ? `~0" (${rawFrac.toFixed(3)}")`
+        : '0" (exact)';
+  } else {
+    const d = gcd(snappedNum, precision);
+    const sNum = snappedNum / d;
+    const sDen = precision / d;
+    const decStr = fracVal
+      .toFixed(4)
+      .replace(/0+$/, '')
+      .replace(/\.$/, '');
+    centerLabel = `${sNum}/${sDen}" (${decStr}")`;
+  }
+
+  const tickCount = precision <= 16 ? Math.max(precision, 4) : 16;
+  const nearestTick = Math.round(ratio * tickCount);
+  const activeTick =
+    Math.abs(ratio * tickCount - nearestTick) < 0.08 ? nearestTick : -1;
+  const leftLabel = formatWholeInchesLabel(whole, baseUnit, sign);
+  const rightLabel = formatWholeInchesLabel(whole + 1, baseUnit, sign);
+
+  return {
+    isLength: true,
+    isMetric: false,
+    isDecimalInch: false,
+    tickCount,
+    ratio,
+    snappedStep: snappedNum,
+    maxStep: precision,
+    activeTick,
+    leftLabel,
+    centerLabel,
+    rightLabel,
+    ariaLabel: `Visual inch ruler at ${centerLabel} between ${leftLabel} and ${rightLabel}`,
+  };
+}
 
 /**
  * Zero-latency touch button for mobile PWA keypads.
@@ -133,7 +326,9 @@ const CalculatorKeypads = memo(function CalculatorKeypads({
         {UNITS.map((u) => (
           <FastButton
             key={u.label}
-            className="unit-key"
+            className={`unit-key${u.isFractionSlash ? ' frac-slash-key' : ''}`}
+            ariaLabel={u.ariaLabel}
+            title={u.title}
             onActivate={() => onAppendToken(u.token)}
           >
             {u.label}
@@ -141,7 +336,7 @@ const CalculatorKeypads = memo(function CalculatorKeypads({
         ))}
       </div>
 
-      {/* Main Number & Operator Keypad */}
+      {/* Main Number & Operator Keypad (4x5) */}
       <div className="keypad-grid">
         <FastButton className="calc-key" onActivate={() => onAppendToken('(')}>
           (
@@ -195,11 +390,7 @@ const CalculatorKeypads = memo(function CalculatorKeypads({
           −
         </FastButton>
 
-        <FastButton
-          className="calc-key"
-          style={{ gridColumn: 'span 2' }}
-          onActivate={() => onAppendToken('0')}
-        >
+        <FastButton className="calc-key" onActivate={() => onAppendToken('0')}>
           0
         </FastButton>
         <FastButton className="calc-key" onActivate={() => onAppendToken('.')}>
@@ -208,19 +399,12 @@ const CalculatorKeypads = memo(function CalculatorKeypads({
         <FastButton className="calc-key op major-op" onActivate={() => onAppendToken(' + ')}>
           +
         </FastButton>
-
         <FastButton
-          className="calc-key"
-          style={{ gridColumn: 'span 2' }}
-          onActivate={() => onAppendToken(' ')}
+          className="calc-key equal"
+          ariaLabel="Equals and save to notes"
+          onActivate={onEvaluateCommit}
         >
-          and
-        </FastButton>
-        <FastButton className="calc-key" onActivate={() => onAppendToken('/')}>
-          by
-        </FastButton>
-        <FastButton className="calc-key equal" onActivate={onEvaluateCommit}>
-          Save
+          =
         </FastButton>
       </div>
     </>
@@ -231,6 +415,7 @@ export default function Calculator({
   projectName = 'Default Project',
   baseUnit = 'in-fractional',
   precision = 16,
+  decimalPlaces = 1,
   initialNotes = [],
   initialVariables = {},
   initialFreeflowNotes = '',
@@ -238,6 +423,7 @@ export default function Calculator({
   onOpenProjectExplorer,
 }) {
   const [expression, setExpression] = useState('');
+  const [committedQty, setCommittedQty] = useState(null);
 
   const [history, setHistory] = useState(() =>
     Array.isArray(initialNotes) ? initialNotes : []
@@ -261,12 +447,17 @@ export default function Calculator({
 
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const [showCommitError, setShowCommitError] = useState(false);
+  const [isRulerDragging, setIsRulerDragging] = useState(false);
   const gestureStartY = useRef(null);
   const didDragRef = useRef(false);
   const lastCommittedExprRef = useRef(null);
   const lastValidEvalRef = useRef(null);
   const expressionRef = useRef(expression);
   expressionRef.current = expression;
+  const committedQtyRef = useRef(null);
+  const committedFormattedRef = useRef(null);
+  const rulerTrackRef = useRef(null);
+  const rulerDragRef = useRef(null);
 
   const lastPersistedRef = useRef(null);
   if (!lastPersistedRef.current) {
@@ -297,13 +488,14 @@ export default function Calculator({
     persistProjectData(history, variables, freeflowNotes);
   }, [history, variables, freeflowNotes, persistProjectData]);
 
-  // Format stored variables using current base unit and precision
+  // Format stored variables using current base unit and resolution
   const formattedVariablesList = useMemo(() => {
     return Object.values(variables).map((v) => ({
       ...v,
-      liveFormatted: formatQuantity(v.qty, baseUnit, precision).formatted,
+      liveFormatted: formatQuantity(v.qty, baseUnit, precision, decimalPlaces)
+        .formatted,
     }));
-  }, [variables, baseUnit, precision]);
+  }, [variables, baseUnit, precision, decimalPlaces]);
 
   // Check if expression is currently expecting a number/variable slot
   const expectsOperand = useMemo(() => {
@@ -312,80 +504,19 @@ export default function Calculator({
     return /[+\-*/=(]$/.test(trimmed);
   }, [expression]);
 
-  const buildAllConversions = useCallback(
-    (qty) => {
-      if (!qty) {
-        return buildAllConversions({ value: 0, dimension: 1 });
-      }
-      if (qty.dimension === 0 || qty.dimension === 1) {
-        const lengthQty =
-          qty.dimension === 0
-            ? convertDimensionlessToActiveUnit(qty, baseUnit)
-            : qty;
-        const inches = lengthQty.value;
-        const ftIn = formatQuantity(lengthQty, 'ft-in', precision).formatted;
-        const fracIn = formatQuantity(
-          lengthQty,
-          'in-fractional',
-          precision
-        ).formatted;
-        const mm = `${(inches * 25.4).toFixed(1)} mm`;
-        const cm = `${(inches * 2.54).toFixed(2)} cm`;
-        return { items: [fracIn, ftIn, mm, cm] };
-      }
-      if (qty.dimension === 2) {
-        const val = qty.value;
-        return {
-          items: [
-            `${(val / 144).toFixed(2)} sq ft`,
-            `${val.toFixed(1)} sq in`,
-            `${(val * 6.4516).toFixed(1)} cm²`,
-            `${(val * 0.00064516).toFixed(3)} m²`,
-          ],
-        };
-      }
-      if (qty.dimension === 3) {
-        const val = qty.value;
-        return {
-          items: [
-            `${(val / 144).toFixed(2)} BF`,
-            `${val.toFixed(1)} cu in`,
-            `${(val * 16.387064).toFixed(0)} cm³`,
-            `${(val * 0.000016387064).toFixed(4)} m³`,
-          ],
-        };
-      }
-      return buildAllConversions({ value: 0, dimension: 1 });
-    },
-    [baseUnit, precision]
-  );
-
-  const emptyConversions = useMemo(
-    () => buildAllConversions({ value: 0, dimension: 1 }),
-    [buildAllConversions]
-  );
-
   const evaluateExpressionString = useCallback(
     (exprStr) => {
       const buildSuccess = (qty) => {
-        const fmt = formatQuantity(qty, baseUnit, precision);
+        const fmt = formatQuantity(qty, baseUnit, precision, decimalPlaces);
         return {
           ok: true,
           qty,
           assignedVar: qty.assignedVar || null,
           ...fmt,
-          allConversions: buildAllConversions(qty),
         };
       };
 
-      const emptyState = {
-        ok: true,
-        formatted: '0"',
-        exactDec: '0.0000 in',
-        isApproximate: false,
-        allConversions: emptyConversions,
-        assignedVar: null,
-      };
+      const emptyState = buildSuccess({ value: 0, dimension: 1 });
 
       if (!exprStr.trim()) {
         lastValidEvalRef.current = emptyState;
@@ -417,7 +548,7 @@ export default function Calculator({
         };
       }
     },
-    [baseUnit, precision, variables, buildAllConversions, emptyConversions]
+    [baseUnit, precision, decimalPlaces, variables]
   );
 
   const evaluation = useMemo(
@@ -425,64 +556,442 @@ export default function Calculator({
     [expression, evaluateExpressionString]
   );
 
-  const displayedEval = evaluation.ok
-    ? evaluation
-    : evaluation.preview || {
-        formatted: '0"',
-        exactDec: '0.0000 in',
-        isApproximate: false,
-        allConversions: emptyConversions,
-        assignedVar: null,
-      };
+  const committedEval = useMemo(() => {
+    if (!committedQty) return null;
+    const fmt = formatQuantity(committedQty, baseUnit, precision, decimalPlaces);
+    return {
+      ok: true,
+      qty: committedQty,
+      assignedVar: null,
+      ...fmt,
+    };
+  }, [committedQty, baseUnit, precision, decimalPlaces]);
+
+  committedQtyRef.current = committedQty;
+  committedFormattedRef.current = committedEval ? committedEval.formatted : null;
+
+  const displayedEval =
+    !expression.trim() && committedEval
+      ? committedEval
+      : evaluation.ok
+      ? evaluation
+      : evaluation.preview || {
+          qty: { value: 0, dimension: 1 },
+          formatted: '0"',
+          exactDec: '0.0000 in',
+          isApproximate: false,
+          assignedVar: null,
+        };
+
+  const clearCommittedResult = useCallback(() => {
+    committedQtyRef.current = null;
+    committedFormattedRef.current = null;
+    setCommittedQty(null);
+  }, []);
+
+  const rulerData = useMemo(
+    () => computeRulerData(displayedEval.qty, baseUnit, precision, decimalPlaces),
+    [displayedEval.qty, baseUnit, precision, decimalPlaces]
+  );
+
+  const recentTapeNotes = useMemo(
+    () => [...history.slice(0, 2)].reverse(),
+    [history]
+  );
 
   const appendToken = useCallback((token) => {
     lastCommittedExprRef.current = null;
     setShowCommitError(false);
     setIsVarPickerOpen(false);
-    setExpression((prev) => {
-      const next =
-        /^\d+\/\d+$/.test(token) && /\d$/.test(prev)
-          ? `${prev} ${token}`
-          : `${prev}${token}`;
-      expressionRef.current = next;
-      return next;
-    });
-  }, []);
+    const isBinaryOperator =
+      token === ' + ' ||
+      token === ' - ' ||
+      token === ' * ' ||
+      token === ' / ';
+    const carriedResult = committedFormattedRef.current;
 
-  const insertVariableIntoExpression = useCallback((varName) => {
-    triggerHaptic(8);
-    lastCommittedExprRef.current = null;
-    setShowCommitError(false);
+    committedQtyRef.current = null;
+    committedFormattedRef.current = null;
+    setCommittedQty(null);
+
     setExpression((prev) => {
-      const trimmed = prev.trimEnd();
       let next;
-      if (!trimmed) next = `[${varName}]`;
-      else if (/[+\-*/=(]$/.test(trimmed)) next = `${trimmed} [${varName}]`;
-      else next = `${prev} + [${varName}]`;
+      if (!prev.trim() && isBinaryOperator && carriedResult) {
+        next = `${carriedResult}${token}`;
+      } else if (/^\d+\/\d+$/.test(token) && /[\d"']$/.test(prev)) {
+        next = `${prev} ${token}`;
+      } else if (/^\d$/.test(token) && /["']$/.test(prev)) {
+        next = `${prev} ${token}`;
+      } else {
+        next = `${prev}${token}`;
+      }
       expressionRef.current = next;
       return next;
     });
-    setIsVarPickerOpen(false);
   }, []);
 
-  const startVariableAssignment = useCallback((varName) => {
-    const clean = varName.trim().replace(/\s+/g, '_');
-    if (!clean) return;
-    triggerHaptic(8);
-    lastCommittedExprRef.current = null;
-    setShowCommitError(false);
-    setExpression((prev) => {
-      const trimmed = prev.trim();
-      const next =
-        trimmed && !trimmed.includes('=')
-          ? `${clean} = ${trimmed}`
-          : `${clean} = `;
-      expressionRef.current = next;
-      return next;
-    });
-    setCustomAssignInput('');
-    setIsVarPickerOpen(false);
+  const buildRulerDragContext = useCallback((expr, unit) => {
+    const isMetricMode = unit === 'mm' || unit === 'cm' || unit === 'm';
+    if (isMetricMode) {
+      const mmMatch = expr.match(/^(.*?)(\d+(?:\.\d+)?)\s*mm\s*$/i);
+      if (mmMatch) {
+        const prefix = mmMatch[1];
+        const baseTens = Math.floor(parseFloat(mmMatch[2]) / 10) * 10;
+        return {
+          mode: 'metric-replace',
+          prefix,
+          baseTens,
+          lastStep: -1,
+        };
+      }
+      const trimmedEnd = expr.trimEnd();
+      const endsWithOp = !trimmedEnd || /[+\-*/=(]$/.test(trimmedEnd);
+      return {
+        mode: 'metric-insert',
+        prefix: endsWithOp ? expr : `${trimmedEnd} + `,
+        baseTens: 0,
+        lastStep: -1,
+      };
+    }
+
+    if (unit === 'in-decimal') {
+      const decMatch = expr.match(/^(.*?)(\d+(?:\.\d+)?)("?)\s*$/);
+      if (decMatch && !/\/\s*$/.test(decMatch[1])) {
+        const prefix = decMatch[1];
+        const whole = Math.floor(parseFloat(decMatch[2]));
+        const trailingQuote = decMatch[3] || '';
+        return {
+          mode: 'decimal-in-replace',
+          prefix,
+          whole,
+          trailingQuote,
+          lastStep: -1,
+        };
+      }
+      const trimmedEnd = expr.trimEnd();
+      const endsWithOp = !trimmedEnd || /[+\-*/=(]$/.test(trimmedEnd);
+      return {
+        mode: 'decimal-in-insert',
+        prefix: endsWithOp ? expr : `${trimmedEnd} + `,
+        whole: 0,
+        trailingQuote: '"',
+        lastStep: -1,
+      };
+    }
+
+    const fracMatch = expr.match(/^(.*?)(\s*)(\d+\/\d+)("?)\s*$/);
+    if (fracMatch) {
+      const rawPrefix = fracMatch[1];
+      const trailingQuote = fracMatch[4] || '';
+      const endsWithOp = /[+\-*/=(]\s*$/.test(rawPrefix);
+      const cleanPrefix = endsWithOp ? rawPrefix : rawPrefix.trimEnd();
+      const hasPrecedingNumber = /[\d"']$/.test(cleanPrefix);
+      return {
+        mode: 'imperial',
+        cleanPrefix,
+        trailingQuote,
+        hasPrecedingNumber,
+        lastStep: -1,
+      };
+    }
+
+    const endsWithOp = /[+\-*/=(]\s*$/.test(expr);
+    const cleanPrefix = endsWithOp ? expr : expr.trimEnd();
+    const hasPrecedingNumber = /[\d"']$/.test(cleanPrefix);
+    return {
+      mode: 'imperial',
+      cleanPrefix,
+      trailingQuote: '',
+      hasPrecedingNumber,
+      lastStep: -1,
+    };
   }, []);
+
+  const applyRulerStep = useCallback(
+    (dragCtx, step) => {
+      if (!dragCtx || step === dragCtx.lastStep) return;
+      const prevStep = dragCtx.lastStep;
+      dragCtx.lastStep = step;
+
+      if (dragCtx.mode === 'metric-replace' || dragCtx.mode === 'metric-insert') {
+        const subPerMm = decimalPlaces === 0 ? 1 : 10;
+        if (
+          subPerMm === 1 ||
+          Math.floor(step / subPerMm) !== Math.floor(prevStep / subPerMm) ||
+          step % 5 === 0
+        ) {
+          if (
+        dragCtx.mode === 'decimal-in-replace' ||
+        dragCtx.mode === 'decimal-in-insert'
+      ) {
+        const decSubdivisions = decimalPlaces <= 1 ? 10 : 100;
+        if (
+          decSubdivisions === 10 ||
+          Math.floor(step / 10) !== Math.floor(prevStep / 10) ||
+          step % 5 === 0
+        ) {
+          triggerHaptic(6);
+        }
+        const val = dragCtx.whole + step / decSubdivisions;
+        const formattedVal =
+          decimalPlaces === 0
+            ? String(Math.round(val))
+            : val.toFixed(Math.min(2, decimalPlaces));
+        const nextExpr =
+          dragCtx.mode === 'decimal-in-insert' && step === 0
+            ? dragCtx.prefix
+            : `${dragCtx.prefix}${formattedVal}${dragCtx.trailingQuote}`;
+        lastCommittedExprRef.current = null;
+        clearCommittedResult();
+        setShowCommitError(false);
+        setIsVarPickerOpen(false);
+        expressionRef.current = nextExpr;
+        setExpression(nextExpr);
+        return;
+      }
+
+      triggerHaptic(6);
+        }
+        const mmOffset = step / subPerMm;
+        const mmStr =
+          decimalPlaces === 0
+            ? String(Math.round(dragCtx.baseTens + mmOffset))
+            : (dragCtx.baseTens + mmOffset).toFixed(1);
+        const nextExpr =
+          dragCtx.mode === 'metric-insert' && step === 0
+            ? dragCtx.prefix
+            : `${dragCtx.prefix}${mmStr}mm`;
+        lastCommittedExprRef.current = null;
+        clearCommittedResult();
+        setShowCommitError(false);
+        setIsVarPickerOpen(false);
+        expressionRef.current = nextExpr;
+        setExpression(nextExpr);
+        return;
+      }
+
+      if (
+        dragCtx.mode === 'decimal-in-replace' ||
+        dragCtx.mode === 'decimal-in-insert'
+      ) {
+        const decSubdivisions = decimalPlaces <= 1 ? 10 : 100;
+        if (
+          decSubdivisions === 10 ||
+          Math.floor(step / 10) !== Math.floor(prevStep / 10) ||
+          step % 5 === 0
+        ) {
+          triggerHaptic(6);
+        }
+        const val = dragCtx.whole + step / decSubdivisions;
+        const formattedVal =
+          decimalPlaces === 0
+            ? String(Math.round(val))
+            : val.toFixed(Math.min(2, decimalPlaces));
+        const nextExpr =
+          dragCtx.mode === 'decimal-in-insert' && step === 0
+            ? dragCtx.prefix
+            : `${dragCtx.prefix}${formattedVal}${dragCtx.trailingQuote}`;
+        lastCommittedExprRef.current = null;
+        clearCommittedResult();
+        setShowCommitError(false);
+        setIsVarPickerOpen(false);
+        expressionRef.current = nextExpr;
+        setExpression(nextExpr);
+        return;
+      }
+
+      triggerHaptic(6);
+
+      let nextExpr = '';
+      if (step === 0) {
+        if (dragCtx.cleanPrefix) {
+          nextExpr =
+            dragCtx.trailingQuote && !/["']$/.test(dragCtx.cleanPrefix)
+              ? `${dragCtx.cleanPrefix}${dragCtx.trailingQuote}`
+              : dragCtx.cleanPrefix;
+        } else {
+          nextExpr = '';
+        }
+      } else if (step >= precision) {
+        const unitSuffix = dragCtx.trailingQuote || '"';
+        nextExpr = dragCtx.cleanPrefix
+          ? `${dragCtx.cleanPrefix}1${unitSuffix}`
+          : `1${unitSuffix}`;
+      } else {
+        const d = gcd(step, precision);
+        const sNum = step / d;
+        const sDen = precision / d;
+        const fracToken = `${sNum}/${sDen}${dragCtx.trailingQuote}`;
+        if (!dragCtx.cleanPrefix) {
+          nextExpr = fracToken;
+        } else if (/[+\-*/=(]\s*$/.test(dragCtx.cleanPrefix)) {
+          nextExpr = `${dragCtx.cleanPrefix}${fracToken}`;
+        } else {
+          nextExpr = `${dragCtx.cleanPrefix} ${fracToken}`;
+        }
+      }
+
+      lastCommittedExprRef.current = null;
+      clearCommittedResult();
+      setShowCommitError(false);
+      setIsVarPickerOpen(false);
+      expressionRef.current = nextExpr;
+      setExpression(nextExpr);
+    },
+    [precision, decimalPlaces, clearCommittedResult]
+  );
+
+  const updateRulerFromClientX = useCallback(
+    (clientX) => {
+      const track = rulerTrackRef.current;
+      const dragCtx = rulerDragRef.current;
+      if (!track || !dragCtx) return;
+      const rect = track.getBoundingClientRect();
+      if (!rect.width) return;
+      const rawRatio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+
+      if (dragCtx.mode === 'metric-replace' || dragCtx.mode === 'metric-insert') {
+        const subPerMm = decimalPlaces === 0 ? 1 : 10;
+        const totalSteps = 10 * subPerMm;
+        const maxMmSteps =
+          dragCtx.mode === 'metric-replace' ? totalSteps - 1 : totalSteps;
+        const step = Math.min(
+          maxMmSteps,
+          Math.max(0, Math.round(rawRatio * totalSteps))
+        );
+        applyRulerStep(dragCtx, step);
+        return;
+      }
+
+      if (
+        dragCtx.mode === 'decimal-in-replace' ||
+        dragCtx.mode === 'decimal-in-insert'
+      ) {
+        const decSubdivisions = decimalPlaces <= 1 ? 10 : 100;
+        const maxDecSteps =
+          dragCtx.mode === 'decimal-in-replace'
+            ? decSubdivisions - 1
+            : decSubdivisions;
+        const step = Math.min(
+          maxDecSteps,
+          Math.max(0, Math.round(rawRatio * decSubdivisions))
+        );
+        applyRulerStep(dragCtx, step);
+        return;
+      }
+
+      const maxStep = dragCtx.hasPrecedingNumber ? precision - 1 : precision;
+      const step = Math.min(maxStep, Math.max(0, Math.round(rawRatio * precision)));
+      applyRulerStep(dragCtx, step);
+    },
+    [precision, decimalPlaces, applyRulerStep]
+  );
+
+  const handleRulerPointerDown = useCallback(
+    (e) => {
+      if (!rulerData.isLength) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault();
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+      rulerDragRef.current = buildRulerDragContext(
+        expressionRef.current,
+        baseUnit
+      );
+      setIsRulerDragging(true);
+      updateRulerFromClientX(e.clientX);
+    },
+    [rulerData.isLength, baseUnit, buildRulerDragContext, updateRulerFromClientX]
+  );
+
+  const handleRulerPointerMove = useCallback(
+    (e) => {
+      if (!rulerDragRef.current) return;
+      updateRulerFromClientX(e.clientX);
+    },
+    [updateRulerFromClientX]
+  );
+
+  const handleRulerPointerEnd = useCallback((e) => {
+    if (!rulerDragRef.current) return;
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    rulerDragRef.current = null;
+    setIsRulerDragging(false);
+  }, []);
+
+  const handleRulerKeyDown = useCallback(
+    (e) => {
+      if (!rulerData.isLength) return;
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault();
+      const isMetricMode =
+        baseUnit === 'mm' || baseUnit === 'cm' || baseUnit === 'm';
+      const dragCtx = buildRulerDragContext(expressionRef.current, baseUnit);
+      const delta = e.key === 'ArrowRight' ? 1 : -1;
+      const subPerMm = decimalPlaces === 0 ? 1 : 10;
+      const totalMmSteps = 10 * subPerMm;
+      const decSubdivisions = decimalPlaces <= 1 ? 10 : 100;
+      const maxStep = isMetricMode
+        ? dragCtx.mode === 'metric-replace'
+          ? totalMmSteps - 1
+          : totalMmSteps
+        : baseUnit === 'in-decimal'
+        ? dragCtx.mode === 'decimal-in-replace'
+          ? decSubdivisions - 1
+          : decSubdivisions
+        : dragCtx.hasPrecedingNumber
+        ? precision - 1
+        : precision;
+      const currentStep = rulerData.snappedStep ?? 0;
+      const nextStep = Math.min(maxStep, Math.max(0, currentStep + delta));
+      applyRulerStep(dragCtx, nextStep);
+    },
+    [rulerData, baseUnit, precision, decimalPlaces, buildRulerDragContext, applyRulerStep]
+  );
+
+  const insertVariableIntoExpression = useCallback(
+    (varName) => {
+      triggerHaptic(8);
+      lastCommittedExprRef.current = null;
+      clearCommittedResult();
+      setShowCommitError(false);
+      setExpression((prev) => {
+        const trimmed = prev.trimEnd();
+        let next;
+        if (!trimmed) next = `[${varName}]`;
+        else if (/[+\-*/=(]$/.test(trimmed)) next = `${trimmed} [${varName}]`;
+        else next = `${prev} + [${varName}]`;
+        expressionRef.current = next;
+        return next;
+      });
+      setIsVarPickerOpen(false);
+    },
+    [clearCommittedResult]
+  );
+
+  const startVariableAssignment = useCallback(
+    (varName) => {
+      const clean = varName.trim().replace(/\s+/g, '_');
+      if (!clean) return;
+      triggerHaptic(8);
+      lastCommittedExprRef.current = null;
+      clearCommittedResult();
+      setShowCommitError(false);
+      setExpression((prev) => {
+        const trimmed = prev.trim();
+        const next =
+          trimmed && !trimmed.includes('=')
+            ? `${clean} = ${trimmed}`
+            : `${clean} = `;
+        expressionRef.current = next;
+        return next;
+      });
+      setCustomAssignInput('');
+      setIsVarPickerOpen(false);
+    },
+    [clearCommittedResult]
+  );
 
   const handleBackspace = useCallback(() => {
     lastCommittedExprRef.current = null;
@@ -523,11 +1032,12 @@ export default function Calculator({
 
   const handleClear = useCallback(() => {
     lastCommittedExprRef.current = null;
+    clearCommittedResult();
     setShowCommitError(false);
     expressionRef.current = '';
     setExpression('');
     setIsVarPickerOpen(false);
-  }, []);
+  }, [clearCommittedResult]);
 
   const assignVariableToHistoryItem = (itemId, rawName) => {
     const cleanName = rawName.trim().replace(/\s+/g, '_');
@@ -631,7 +1141,12 @@ export default function Calculator({
     const currentTrimmed = currentExpr.trim();
     const resultTrimmed = currentEval.formatted.trim();
 
-    // Do not add to Notes if hitting '=' again with no change to the expression
+    const committed = {
+      value: currentEval.qty.value,
+      dimension: currentEval.qty.dimension,
+    };
+
+    // Do not add duplicate consecutive entries to Notes
     const isUnchangedRepeat =
       lastCommittedExprRef.current === currentTrimmed ||
       (history[0] &&
@@ -639,48 +1154,48 @@ export default function Calculator({
           (history[0].result.trim() === currentTrimmed &&
             !currentEval.assignedVar)));
 
-    if (isUnchangedRepeat) {
-      setIsVarPickerOpen(false);
-      return;
-    }
+    if (!isUnchangedRepeat) {
+      const storedQty =
+        currentEval.qty.dimension === 0
+          ? convertDimensionlessToActiveUnit(currentEval.qty, baseUnit)
+          : currentEval.qty;
 
-    const storedQty =
-      currentEval.qty.dimension === 0
-        ? convertDimensionlessToActiveUnit(currentEval.qty, baseUnit)
-        : currentEval.qty;
+      const assignedName = currentEval.assignedVar || null;
 
-    const assignedName = currentEval.assignedVar || null;
+      let nextVariables = variables;
+      if (assignedName) {
+        nextVariables = {
+          ...variables,
+          [assignedName.toLowerCase()]: {
+            name: assignedName,
+            qty: storedQty,
+            formatted: currentEval.formatted,
+          },
+        };
+        setVariables(nextVariables);
+      }
 
-    let nextVariables = variables;
-    if (assignedName) {
-      nextVariables = {
-        ...variables,
-        [assignedName.toLowerCase()]: {
-          name: assignedName,
+      const nextHistory = [
+        {
+          id: Date.now(),
+          expr: currentExpr,
+          result: currentEval.formatted,
           qty: storedQty,
-          formatted: currentEval.formatted,
+          varName: assignedName,
         },
-      };
-      setVariables(nextVariables);
+        ...history.slice(0, 199),
+      ];
+
+      setHistory(nextHistory);
+      persistProjectData(nextHistory, nextVariables);
     }
 
-    const nextHistory = [
-      {
-        id: Date.now(),
-        expr: currentExpr,
-        result: currentEval.formatted,
-        qty: storedQty,
-        varName: assignedName,
-      },
-      ...history.slice(0, 199),
-    ];
-
-    setHistory(nextHistory);
-    persistProjectData(nextHistory, nextVariables);
-
+    committedQtyRef.current = committed;
+    committedFormattedRef.current = currentEval.formatted;
+    setCommittedQty(committed);
     lastCommittedExprRef.current = resultTrimmed;
-    expressionRef.current = currentEval.formatted;
-    setExpression(currentEval.formatted);
+    expressionRef.current = '';
+    setExpression('');
     setIsVarPickerOpen(false);
   };
 
@@ -739,8 +1254,53 @@ export default function Calculator({
   return (
     <div className="calc-stage">
       <div className="calc-main-scroll">
-        {/* Main Live Calculator Display with Inline Variable Slot Pill */}
+        {/* Main Live Calculator Display (Option C: Live Paper Tape + Inline Insert + Stacked Result + Visual Ruler) */}
         <div className="display-card">
+          {/* Live Mini Paper Tape (Last 2 saved notes, tappable to reuse) */}
+          <div className="mini-paper-tape" aria-label="Recent saved notes">
+            {recentTapeNotes.length === 0 ? (
+              <div className="mini-tape-empty">
+                Saved notes appear here · Tap = to record
+              </div>
+            ) : (
+              recentTapeNotes.map((item, idx) => (
+                <button
+                  key={item.id || idx}
+                  type="button"
+                  className="mini-tape-row"
+                  onClick={() => {
+                    triggerHaptic(8);
+                    if (item.varName) {
+                      insertVariableIntoExpression(item.varName);
+                    } else {
+                      lastCommittedExprRef.current = null;
+                      clearCommittedResult();
+                      setShowCommitError(false);
+                      expressionRef.current = item.expr;
+                      setExpression(item.expr);
+                    }
+                  }}
+                  title={
+                    item.varName
+                      ? `Tap to insert [${item.varName}]`
+                      : `Tap to reuse ${item.expr}`
+                  }
+                >
+                  {item.varName && (
+                    <span className="mini-tape-var">{item.varName}</span>
+                  )}
+                  <span className="mini-tape-detail">
+                    <span className="mini-tape-expr">{item.expr}</span>
+                    <span className="mini-tape-eq" aria-hidden="true">
+                      =
+                    </span>
+                    <strong className="mini-tape-res">{item.result}</strong>
+                  </span>
+                </button>
+              ))
+            )}
+          </div>
+
           <div className="expr-row">
             <input
               type="text"
@@ -749,7 +1309,7 @@ export default function Calculator({
               aria-label="Measurement Expression"
               className="expr-input"
               value={expression}
-              placeholder="Tap numbers, units, or ← Insert"
+              placeholder="Tap numbers or ← Insert"
             />
             <button
               type="button"
@@ -839,6 +1399,7 @@ export default function Calculator({
                       if (e.key === 'Enter' && hasCustomVarName) {
                         if (customAssignInput.includes('=')) {
                           const next = customAssignInput.trim();
+                          clearCommittedResult();
                           expressionRef.current = next;
                           setExpression(next);
                           setCustomAssignInput('');
@@ -858,6 +1419,7 @@ export default function Calculator({
                       triggerHaptic(8);
                       if (customAssignInput.includes('=')) {
                         const next = customAssignInput.trim();
+                        clearCommittedResult();
                         expressionRef.current = next;
                         setExpression(next);
                         setCustomAssignInput('');
@@ -879,12 +1441,12 @@ export default function Calculator({
               {!evaluation.ok && showCommitError
                 ? 'Complete the expression or tap ⌫'
                 : displayedEval.assignedVar
-                ? `Tap Save to save [${displayedEval.assignedVar}] (${displayedEval.exactDec})`
+                ? `Tap = to save [${displayedEval.assignedVar}] (${displayedEval.exactDec})`
                 : `Exact: ${displayedEval.exactDec}`}
             </span>
             <span className="result-main-inner">
               {!evaluation.ok && showCommitError ? (
-                <span style={{ fontSize: '1.05rem', color: 'var(--text-muted)' }}>
+                <span style={{ fontSize: '0.98rem', color: 'var(--text-muted)' }}>
                   ⋯ {evaluation.error}
                 </span>
               ) : (
@@ -895,19 +1457,73 @@ export default function Calculator({
                     </span>
                   )}
                   {displayedEval.isApproximate ? '~ ' : ''}
-                  {displayedEval.formatted}
+                  {renderStackedValue(displayedEval.formatted)}
                 </>
               )}
             </span>
           </div>
 
-          <div className="conversions-strip">
-            {displayedEval.allConversions.items.map((item, index) => (
-              <React.Fragment key={index}>
-                {index > 0 && <span aria-hidden="true">•</span>}
-                <span>{item}</span>
-              </React.Fragment>
-            ))}
+          {/* Interactive Visual 1-Inch / 10mm Tape Measure Scale */}
+          <div
+            className={`visual-ruler${rulerData.isLength ? '' : ' inactive'}${
+              isRulerDragging ? ' dragging' : ''
+            }`}
+            role="slider"
+            tabIndex={rulerData.isLength ? 0 : -1}
+            aria-label={rulerData.ariaLabel}
+            aria-valuemin={0}
+            aria-valuemax={rulerData.maxStep ?? precision}
+            aria-valuenow={rulerData.snappedStep ?? 0}
+            aria-valuetext={rulerData.centerLabel}
+            onPointerDown={handleRulerPointerDown}
+            onPointerMove={handleRulerPointerMove}
+            onPointerUp={handleRulerPointerEnd}
+            onPointerCancel={handleRulerPointerEnd}
+            onKeyDown={handleRulerKeyDown}
+            title="Touch and drag to enter a snapped fraction"
+          >
+            <div ref={rulerTrackRef} className="ruler-track" aria-hidden="true">
+              {Array.from({ length: rulerData.tickCount + 1 }, (_, i) => {
+                let sizeClass = 'tick-sm';
+                if (i === 0 || i === rulerData.tickCount) {
+                  sizeClass = 'tick-xl';
+                } else if (i * 2 === rulerData.tickCount) {
+                  sizeClass = 'tick-lg';
+                } else if (
+                  !rulerData.isMetric &&
+                  !rulerData.isDecimalInch &&
+                  rulerData.tickCount >= 4 &&
+                  (i * 4) % rulerData.tickCount === 0
+                ) {
+                  sizeClass = 'tick-md';
+                } else if (
+                  !rulerData.isMetric &&
+                  !rulerData.isDecimalInch &&
+                  rulerData.tickCount >= 8 &&
+                  (i * 8) % rulerData.tickCount === 0
+                ) {
+                  sizeClass = 'tick-sm-plus';
+                }
+                const isHit = rulerData.isLength && i === rulerData.activeTick;
+                return (
+                  <span
+                    key={i}
+                    className={`ruler-tick ${sizeClass}${isHit ? ' active' : ''}`}
+                  />
+                );
+              })}
+              {rulerData.isLength && rulerData.ratio !== null && (
+                <span
+                  className="ruler-marker"
+                  style={{ left: `${(rulerData.ratio * 100).toFixed(3)}%` }}
+                />
+              )}
+            </div>
+            <div className="ruler-labels">
+              <span>{rulerData.leftLabel}</span>
+              <span className="ruler-center-label">{rulerData.centerLabel}</span>
+              <span>{rulerData.rightLabel}</span>
+            </div>
           </div>
         </div>
 
@@ -997,7 +1613,7 @@ export default function Calculator({
           <div className="sheet-list">
             {history.length === 0 ? (
               <div className="empty-tape">
-                No saved notes in <strong>{projectName}</strong> yet. Tap <strong>Save</strong> on the calculator to save measurements to this project.
+                No saved notes in <strong>{projectName}</strong> yet. Tap <strong>=</strong> on the calculator to save measurements to this project.
               </div>
             ) : (
               history.map((item, idx) => {
@@ -1010,6 +1626,7 @@ export default function Calculator({
                         if (item.varName) {
                           insertVariableIntoExpression(item.varName);
                         } else {
+                          clearCommittedResult();
                           expressionRef.current = item.expr;
                           setExpression(item.expr);
                         }

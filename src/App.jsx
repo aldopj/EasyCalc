@@ -1,19 +1,19 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import Calculator from './components/Calculator';
 import BoardFootEstimator from './components/BoardFootEstimator';
 import ReferenceChart from './components/ReferenceChart';
 import ProjectExplorerDialog from './components/ProjectExplorerDialog';
-import SettingsDialog, {
-  STORAGE_KEY_SETTINGS,
-  loadSavedSettings,
-} from './components/SettingsDialog';
+import SettingsDialog from './components/SettingsDialog';
 import { triggerHaptic } from './utils/haptics';
 import {
+  DEFAULT_PROJECT_SETTINGS,
   initializeProjectsState,
   createProject,
   selectProject,
   deleteProject,
   saveProjectFile,
+  saveProjectSettings,
+  loadProjectFile,
 } from './utils/projectStorage';
 
 export default function App() {
@@ -27,28 +27,32 @@ export default function App() {
     initialProjectsState.activeProjectData
   );
   const [isExplorerOpen, setIsExplorerOpen] = useState(false);
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-
-  const [baseUnit, setBaseUnit] = useState(
-    () => loadSavedSettings()?.baseUnit || 'in-fractional'
-  );
-  const [precision, setPrecision] = useState(
-    () => loadSavedSettings()?.precision || 16
-  );
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(
-        STORAGE_KEY_SETTINGS,
-        JSON.stringify({ baseUnit, precision })
-      );
-    } catch {
-      // Ignore storage errors
-    }
-  }, [baseUnit, precision]);
+  const [settingsProjectId, setSettingsProjectId] = useState(null);
 
   const activeProject =
     projects.find((p) => p.id === activeProjectId) || projects[0];
+  const activeSettings =
+    activeProjectData?.settings || DEFAULT_PROJECT_SETTINGS;
+
+  const settingsProject = settingsProjectId
+    ? projects.find((p) => p.id === settingsProjectId) || null
+    : null;
+  const settingsTargetValues = settingsProject
+    ? settingsProject.id === activeProject.id
+      ? activeSettings
+      : {
+          baseUnit:
+            settingsProject.baseUnit ||
+            loadProjectFile(settingsProject.id).settings.baseUnit,
+          precision:
+            settingsProject.precision ||
+            loadProjectFile(settingsProject.id).settings.precision,
+          decimalPlaces:
+            settingsProject.decimalPlaces !== undefined
+              ? settingsProject.decimalPlaces
+              : loadProjectFile(settingsProject.id).settings.decimalPlaces,
+        }
+    : DEFAULT_PROJECT_SETTINGS;
 
   const handleSelectProject = useCallback(
     (projectId) => {
@@ -74,46 +78,68 @@ export default function App() {
 
   const handleDeleteProject = useCallback(
     (projectId) => {
+      if (settingsProjectId === projectId) {
+        setSettingsProjectId(null);
+      }
       const next = deleteProject(projectId, projects, activeProjectId);
       setProjects(next.projects);
       setActiveProjectId(next.activeProjectId);
       setActiveProjectData(next.activeProjectData);
     },
-    [projects, activeProjectId]
+    [projects, activeProjectId, settingsProjectId]
   );
 
   const handleSaveProjectData = useCallback(
     (notes, variables, freeflowNotes) => {
       if (!activeProject) return;
+      const currentSettings =
+        activeProjectData?.settings || DEFAULT_PROJECT_SETTINGS;
       const updatedIndex = saveProjectFile(
         activeProject.id,
         activeProject.name,
         notes,
         variables,
-        freeflowNotes
+        freeflowNotes,
+        currentSettings
       );
       if (updatedIndex) {
         setProjects(updatedIndex);
       }
-      setActiveProjectData({ notes, variables, freeflowNotes });
+      setActiveProjectData((prev) => ({
+        notes,
+        variables,
+        freeflowNotes,
+        settings: prev?.settings || currentSettings,
+      }));
     },
-    [activeProject?.id, activeProject?.name]
+    [activeProject?.id, activeProject?.name, activeProjectData?.settings]
+  );
+
+  const handleUpdateProjectSettings = useCallback(
+    (projectId, patch) => {
+      if (!projectId) return;
+      const current =
+        projectId === activeProjectId
+          ? activeSettings
+          : loadProjectFile(projectId).settings;
+      const { projects: updatedIndex, settings: savedSettings } =
+        saveProjectSettings(projectId, { ...current, ...patch }, projects);
+      setProjects(updatedIndex);
+      if (projectId === activeProjectId) {
+        setActiveProjectData((prev) => ({
+          ...prev,
+          settings: savedSettings,
+        }));
+      }
+    },
+    [activeProjectId, activeSettings, projects]
   );
 
   return (
     <>
       <header className="app-header">
         <div className="header-left">
-          <button
-            type="button"
-            className="brand brand-settings-btn"
-            onClick={() => {
-              triggerHaptic(8);
-              setIsSettingsOpen(true);
-            }}
-            aria-label="Pocket Calipers Settings"
-            title="Open Settings"
-          >
+          <div className="brand">
             <svg
               className="brand-caliper-icon"
               viewBox="0 0 28 28"
@@ -168,14 +194,17 @@ export default function App() {
               />
             </svg>
             <span className="brand-title">Pocket Calipers</span>
-          </button>
+          </div>
 
           <button
             type="button"
             className="project-switcher-btn"
-            onClick={() => setIsExplorerOpen(true)}
+            onClick={() => {
+              triggerHaptic(8);
+              setIsExplorerOpen(true);
+            }}
             aria-label={`Project: ${activeProject.name}. Open Project Explorer`}
-            title="Open Project Explorer"
+            title="Open Projects & Project Settings"
           >
             <span className="project-switcher-icon" aria-hidden="true">
               📁
@@ -204,8 +233,9 @@ export default function App() {
           <Calculator
             key={activeProject.id}
             projectName={activeProject.name}
-            baseUnit={baseUnit}
-            precision={precision}
+            baseUnit={activeSettings.baseUnit}
+            precision={activeSettings.precision}
+            decimalPlaces={activeSettings.decimalPlaces}
             initialNotes={activeProjectData.notes}
             initialVariables={activeProjectData.variables}
             initialFreeflowNotes={activeProjectData.freeflowNotes || ''}
@@ -217,15 +247,6 @@ export default function App() {
         {activeTab === 'chart' && <ReferenceChart />}
       </main>
 
-      <SettingsDialog
-        isOpen={isSettingsOpen}
-        baseUnit={baseUnit}
-        precision={precision}
-        onChangeBaseUnit={setBaseUnit}
-        onChangePrecision={setPrecision}
-        onClose={() => setIsSettingsOpen(false)}
-      />
-
       <ProjectExplorerDialog
         isOpen={isExplorerOpen}
         projects={projects}
@@ -234,6 +255,29 @@ export default function App() {
         onSelectProject={handleSelectProject}
         onCreateProject={handleCreateProject}
         onDeleteProject={handleDeleteProject}
+        onOpenProjectSettings={(projectId) => setSettingsProjectId(projectId)}
+      />
+
+      <SettingsDialog
+        isOpen={Boolean(settingsProject)}
+        projectName={settingsProject?.name || ''}
+        baseUnit={settingsTargetValues.baseUnit}
+        precision={settingsTargetValues.precision}
+        decimalPlaces={settingsTargetValues.decimalPlaces}
+        onChangeBaseUnit={(nextUnit) =>
+          handleUpdateProjectSettings(settingsProjectId, { baseUnit: nextUnit })
+        }
+        onChangePrecision={(nextPrecision) =>
+          handleUpdateProjectSettings(settingsProjectId, {
+            precision: nextPrecision,
+          })
+        }
+        onChangeDecimalPlaces={(nextDecimals) =>
+          handleUpdateProjectSettings(settingsProjectId, {
+            decimalPlaces: nextDecimals,
+          })
+        }
+        onClose={() => setSettingsProjectId(null)}
       />
     </>
   );

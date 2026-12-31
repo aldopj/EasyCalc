@@ -144,9 +144,33 @@ export function tokenize(input, variables = {}) {
 
     if (tok.type === 'fraction') {
       const prev = cleanTokens[cleanTokens.length - 1];
+      const prevPrev = cleanTokens[cleanTokens.length - 2];
       if (prev && prev.type === 'number' && !prev.isMixed) {
         prev.value = prev.value + (tok.numerator / tok.denominator);
         prev.isMixed = true;
+        continue;
+      } else if (
+        prev &&
+        prev.type === 'unit' &&
+        normalizeUnit(prev.value) === 'in' &&
+        prevPrev &&
+        prevPrev.type === 'number' &&
+        !prevPrev.isMixed
+      ) {
+        // Support `1" 1/2` (and optional trailing `"`) as 1 1/2 inches
+        prevPrev.value = prevPrev.value + (tok.numerator / tok.denominator);
+        prevPrev.isMixed = true;
+        let lookahead = j + 1;
+        while (lookahead < tokens.length && tokens[lookahead].type === 'space') {
+          lookahead++;
+        }
+        if (
+          lookahead < tokens.length &&
+          tokens[lookahead].type === 'unit' &&
+          normalizeUnit(tokens[lookahead].value) === 'in'
+        ) {
+          j = lookahead;
+        }
         continue;
       } else {
         cleanTokens.push({ type: 'number', value: tok.numerator / tok.denominator });
@@ -533,9 +557,19 @@ function toFeetInches(val, D) {
   };
 }
 
-export function formatQuantity(qty, activeBaseUnit, fractionPrecision = 16) {
+export function formatQuantity(
+  qty,
+  activeBaseUnit,
+  fractionPrecision = 16,
+  decimalPlaces
+) {
   const dim = qty.dimension;
   const val = qty.value;
+  const hasExplicitDecimals =
+    typeof decimalPlaces === 'number' &&
+    Number.isInteger(decimalPlaces) &&
+    decimalPlaces >= 0 &&
+    decimalPlaces <= 6;
 
   if (dim === 0) {
     if (activeBaseUnit === 'in-fractional') {
@@ -565,10 +599,11 @@ export function formatQuantity(qty, activeBaseUnit, fractionPrecision = 16) {
         unitLabel: 'in'
       };
     } else if (activeBaseUnit === 'in-decimal') {
+      const dec = hasExplicitDecimals ? decimalPlaces : 4;
       return {
-        formatted: `${val.toFixed(4)}"`,
+        formatted: `${val.toFixed(dec)}"`,
         isApproximate: false,
-        exactDec: `${val.toFixed(4)} in`,
+        exactDec: `${val.toFixed(Math.max(4, dec))} in`,
         unitLabel: 'in'
       };
     } else if (activeBaseUnit === 'ft-in') {
@@ -581,26 +616,29 @@ export function formatQuantity(qty, activeBaseUnit, fractionPrecision = 16) {
       };
     } else if (activeBaseUnit === 'mm') {
       const mmVal = val * 25.4;
+      const dec = hasExplicitDecimals ? decimalPlaces : 1;
       return {
-        formatted: `${mmVal.toFixed(1)} mm`,
+        formatted: `${mmVal.toFixed(dec)} mm`,
         isApproximate: false,
-        exactDec: `${mmVal.toFixed(4)} mm`,
+        exactDec: `${mmVal.toFixed(Math.max(4, dec))} mm`,
         unitLabel: 'mm'
       };
     } else if (activeBaseUnit === 'cm') {
       const cmVal = val * 2.54;
+      const dec = hasExplicitDecimals ? decimalPlaces : 2;
       return {
-        formatted: `${cmVal.toFixed(2)} cm`,
+        formatted: `${cmVal.toFixed(dec)} cm`,
         isApproximate: false,
-        exactDec: `${cmVal.toFixed(4)} cm`,
+        exactDec: `${cmVal.toFixed(Math.max(4, dec))} cm`,
         unitLabel: 'cm'
       };
     } else if (activeBaseUnit === 'm') {
       const mVal = val * 0.0254;
+      const dec = hasExplicitDecimals ? decimalPlaces : 3;
       return {
-        formatted: `${mVal.toFixed(3)} m`,
+        formatted: `${mVal.toFixed(dec)} m`,
         isApproximate: false,
-        exactDec: `${mVal.toFixed(6)} m`,
+        exactDec: `${mVal.toFixed(Math.max(6, dec))} m`,
         unitLabel: 'm'
       };
     }
@@ -609,13 +647,16 @@ export function formatQuantity(qty, activeBaseUnit, fractionPrecision = 16) {
   if (dim === 2) {
     if (activeBaseUnit === 'mm') {
       const sqMm = val * 645.16;
-      return { formatted: `${sqMm.toFixed(1)} mm²`, isApproximate: false, exactDec: `${sqMm.toFixed(2)} mm²` };
+      const dec = hasExplicitDecimals ? decimalPlaces : 1;
+      return { formatted: `${sqMm.toFixed(dec)} mm²`, isApproximate: false, exactDec: `${sqMm.toFixed(Math.max(2, dec))} mm²` };
     } else if (activeBaseUnit === 'cm') {
       const sqCm = val * 6.4516;
-      return { formatted: `${sqCm.toFixed(2)} cm²`, isApproximate: false, exactDec: `${sqCm.toFixed(4)} cm²` };
+      const dec = hasExplicitDecimals ? decimalPlaces : 2;
+      return { formatted: `${sqCm.toFixed(dec)} cm²`, isApproximate: false, exactDec: `${sqCm.toFixed(Math.max(4, dec))} cm²` };
     } else if (activeBaseUnit === 'm') {
       const sqM = val * 0.00064516;
-      return { formatted: `${sqM.toFixed(4)} m²`, isApproximate: false, exactDec: `${sqM.toFixed(6)} m²` };
+      const dec = hasExplicitDecimals ? decimalPlaces : 4;
+      return { formatted: `${sqM.toFixed(dec)} m²`, isApproximate: false, exactDec: `${sqM.toFixed(Math.max(6, dec))} m²` };
     } else {
       const sqIn = val.toFixed(2);
       const sqFt = (val / 144).toFixed(2);
@@ -630,13 +671,16 @@ export function formatQuantity(qty, activeBaseUnit, fractionPrecision = 16) {
   if (dim === 3) {
     if (activeBaseUnit === 'mm') {
       const cuMm = val * 16387.064;
-      return { formatted: `${cuMm.toFixed(0)} mm³`, isApproximate: false, exactDec: `${cuMm.toFixed(0)} mm³` };
+      const dec = hasExplicitDecimals ? decimalPlaces : 0;
+      return { formatted: `${cuMm.toFixed(dec)} mm³`, isApproximate: false, exactDec: `${cuMm.toFixed(dec)} mm³` };
     } else if (activeBaseUnit === 'cm') {
       const cuCm = val * 16.387064;
-      return { formatted: `${cuCm.toFixed(1)} cm³`, isApproximate: false, exactDec: `${cuCm.toFixed(3)} cm³` };
+      const dec = hasExplicitDecimals ? decimalPlaces : 1;
+      return { formatted: `${cuCm.toFixed(dec)} cm³`, isApproximate: false, exactDec: `${cuCm.toFixed(Math.max(3, dec))} cm³` };
     } else if (activeBaseUnit === 'm') {
       const cuM = val * 0.000016387064;
-      return { formatted: `${cuM.toFixed(5)} m³`, isApproximate: false, exactDec: `${cuM.toFixed(7)} m³` };
+      const dec = hasExplicitDecimals ? decimalPlaces : 5;
+      return { formatted: `${cuM.toFixed(dec)} m³`, isApproximate: false, exactDec: `${cuM.toFixed(Math.max(7, dec))} m³` };
     } else {
       const bf = val / 144;
       return {

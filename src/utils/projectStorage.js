@@ -1,6 +1,7 @@
 const STORAGE_KEY_PROJECTS_INDEX = 'easycalc_projects_index_v1';
 const STORAGE_KEY_ACTIVE_PROJECT = 'easycalc_active_project_id_v1';
 const PROJECT_FILE_PREFIX = 'easycalc_project_file_';
+const LEGACY_SETTINGS_KEY = 'easycalc_settings_v1';
 
 const LEGACY_STORAGE_KEYS = [
   'easycalc_notes_v2',
@@ -8,6 +9,74 @@ const LEGACY_STORAGE_KEYS = [
   'easycalc_notes_v1',
   'easycalc_variables_v1',
 ];
+
+const VALID_BASE_UNITS = new Set([
+  'in-fractional',
+  'ft-in',
+  'in-decimal',
+  'mm',
+  'cm',
+  'm',
+]);
+
+const VALID_PRECISIONS = new Set([2, 4, 8, 16, 32, 64]);
+const VALID_DECIMAL_PLACES = new Set([0, 1, 2, 3, 4]);
+
+export const DEFAULT_PROJECT_SETTINGS = {
+  baseUnit: 'in-fractional',
+  precision: 16,
+  decimalPlaces: 1,
+};
+
+function readLegacyGlobalSettings() {
+  try {
+    const raw = localStorage.getItem(LEGACY_SETTINGS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      return sanitizeSettings(parsed, DEFAULT_PROJECT_SETTINGS);
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+export function sanitizeSettings(rawSettings, fallback = DEFAULT_PROJECT_SETTINGS) {
+  const baseFallback = {
+    baseUnit: VALID_BASE_UNITS.has(fallback?.baseUnit)
+      ? fallback.baseUnit
+      : DEFAULT_PROJECT_SETTINGS.baseUnit,
+    precision: VALID_PRECISIONS.has(Number(fallback?.precision))
+      ? Number(fallback.precision)
+      : DEFAULT_PROJECT_SETTINGS.precision,
+    decimalPlaces:
+      fallback?.decimalPlaces !== undefined &&
+      VALID_DECIMAL_PLACES.has(Number(fallback.decimalPlaces))
+        ? Number(fallback.decimalPlaces)
+        : DEFAULT_PROJECT_SETTINGS.decimalPlaces,
+  };
+
+  if (!rawSettings || typeof rawSettings !== 'object') {
+    return baseFallback;
+  }
+
+  const baseUnit = VALID_BASE_UNITS.has(rawSettings.baseUnit)
+    ? rawSettings.baseUnit
+    : baseFallback.baseUnit;
+  const parsedPrecision = Number(rawSettings.precision);
+  const precision = VALID_PRECISIONS.has(parsedPrecision)
+    ? parsedPrecision
+    : baseFallback.precision;
+  const parsedDecimals = Number(rawSettings.decimalPlaces);
+  const decimalPlaces =
+    rawSettings.decimalPlaces !== undefined &&
+    VALID_DECIMAL_PLACES.has(parsedDecimals)
+      ? parsedDecimals
+      : baseFallback.decimalPlaces;
+
+  return { baseUnit, precision, decimalPlaces };
+}
 
 export function toFileSlug(name) {
   const slug = String(name || '')
@@ -134,8 +203,14 @@ export function loadProjectFile(
   projectId,
   fallbackNotes = [],
   fallbackVars = {},
-  fallbackFreeflowNotes = ''
+  fallbackFreeflowNotes = '',
+  fallbackSettings = null
 ) {
+  const defaultSettings = sanitizeSettings(
+    fallbackSettings || readLegacyGlobalSettings(),
+    DEFAULT_PROJECT_SETTINGS
+  );
+
   try {
     const raw = localStorage.getItem(getProjectFileKey(projectId));
     if (raw !== null) {
@@ -145,7 +220,8 @@ export function loadProjectFile(
         const variables = syncVariablesWithNotes(parsed.variables, notes);
         const freeflowNotes =
           typeof parsed.freeflowNotes === 'string' ? parsed.freeflowNotes : '';
-        return { notes, variables, freeflowNotes };
+        const settings = sanitizeSettings(parsed.settings, defaultSettings);
+        return { notes, variables, freeflowNotes, settings };
       }
     }
   } catch {
@@ -157,6 +233,7 @@ export function loadProjectFile(
     variables: syncVariablesWithNotes(fallbackVars, safeNotes),
     freeflowNotes:
       typeof fallbackFreeflowNotes === 'string' ? fallbackFreeflowNotes : '',
+    settings: defaultSettings,
   };
 }
 
@@ -165,13 +242,18 @@ export function saveProjectFile(
   projectName,
   notes,
   variables,
-  freeflowNotes = ''
+  freeflowNotes = '',
+  settings = null
 ) {
   const now = Date.now();
   const safeNotes = sanitizeNotes(notes);
   const safeVars = syncVariablesWithNotes(variables, safeNotes);
   const safeFreeflowNotes =
     typeof freeflowNotes === 'string' ? freeflowNotes : '';
+  const safeSettings = settings
+    ? sanitizeSettings(settings, DEFAULT_PROJECT_SETTINGS)
+    : loadProjectFile(projectId).settings;
+
   const fileData = {
     id: projectId,
     name: projectName,
@@ -180,6 +262,7 @@ export function saveProjectFile(
     notes: safeNotes,
     variables: safeVars,
     freeflowNotes: safeFreeflowNotes,
+    settings: safeSettings,
   };
 
   try {
@@ -199,6 +282,9 @@ export function saveProjectFile(
             name: projectName || proj.name,
             fileName: toFileSlug(projectName || proj.name),
             noteCount: safeNotes.length,
+            baseUnit: safeSettings.baseUnit,
+            precision: safeSettings.precision,
+            decimalPlaces: safeSettings.decimalPlaces,
             updatedAt: now,
           }
         : proj
@@ -210,8 +296,31 @@ export function saveProjectFile(
   return null;
 }
 
+export function saveProjectSettings(projectId, nextSettings, currentProjects) {
+  const existingProjects = currentProjects || readProjectsIndex() || [];
+  const target = existingProjects.find((p) => p.id === projectId);
+  const projectName = target?.name || 'Project';
+  const existingFile = loadProjectFile(projectId);
+  const safeSettings = sanitizeSettings(nextSettings, existingFile.settings);
+
+  const updatedIndex = saveProjectFile(
+    projectId,
+    projectName,
+    existingFile.notes,
+    existingFile.variables,
+    existingFile.freeflowNotes,
+    safeSettings
+  );
+
+  return {
+    projects: updatedIndex || existingProjects,
+    settings: safeSettings,
+  };
+}
+
 export function initializeProjectsState() {
   const existingProjects = readProjectsIndex();
+  const legacySettings = readLegacyGlobalSettings() || DEFAULT_PROJECT_SETTINGS;
 
   if (!existingProjects) {
     // One-time migration from legacy global v2 keys if present
@@ -243,6 +352,9 @@ export function initializeProjectsState() {
       name: 'Default Project',
       fileName: toFileSlug('Default Project'),
       noteCount: initialNotes.length,
+      baseUnit: legacySettings.baseUnit,
+      precision: legacySettings.precision,
+      decimalPlaces: legacySettings.decimalPlaces,
       createdAt: now,
       updatedAt: now,
     };
@@ -255,7 +367,8 @@ export function initializeProjectsState() {
       defaultProject.name,
       initialNotes,
       initialVars,
-      ''
+      '',
+      legacySettings
     );
 
     return {
@@ -265,6 +378,7 @@ export function initializeProjectsState() {
         notes: initialNotes,
         variables: initialVars,
         freeflowNotes: '',
+        settings: legacySettings,
       },
     };
   }
@@ -283,13 +397,44 @@ export function initializeProjectsState() {
     writeActiveProjectId(matchedProject.id);
   }
 
-  const activeProjectData = loadProjectFile(matchedProject.id);
+  let indexNeedsUpdate = false;
+  let activeProjectData = null;
+
   const syncedProjects = existingProjects.map((proj) => {
+    const fileData = loadProjectFile(proj.id, [], {}, '', legacySettings);
     if (proj.id === matchedProject.id) {
-      return { ...proj, noteCount: activeProjectData.notes.length };
+      activeProjectData = fileData;
     }
-    return proj;
+    const needsSync =
+      proj.baseUnit !== fileData.settings.baseUnit ||
+      proj.precision !== fileData.settings.precision ||
+      proj.decimalPlaces !== fileData.settings.decimalPlaces ||
+      proj.noteCount !== fileData.notes.length;
+    if (needsSync) {
+      indexNeedsUpdate = true;
+    }
+    return {
+      ...proj,
+      noteCount: fileData.notes.length,
+      baseUnit: fileData.settings.baseUnit,
+      precision: fileData.settings.precision,
+      decimalPlaces: fileData.settings.decimalPlaces,
+    };
   });
+
+  if (indexNeedsUpdate) {
+    writeProjectsIndex(syncedProjects);
+  }
+
+  if (!activeProjectData) {
+    activeProjectData = loadProjectFile(
+      matchedProject.id,
+      [],
+      {},
+      '',
+      legacySettings
+    );
+  }
 
   return {
     projects: syncedProjects,
@@ -304,11 +449,15 @@ export function createProject(name, currentProjects) {
 
   const now = Date.now();
   const id = `proj_${now}_${Math.random().toString(36).slice(2, 6)}`;
+  const initialSettings = { ...DEFAULT_PROJECT_SETTINGS };
   const newProject = {
     id,
     name: cleanName,
     fileName: toFileSlug(cleanName),
     noteCount: 0,
+    baseUnit: initialSettings.baseUnit,
+    precision: initialSettings.precision,
+    decimalPlaces: initialSettings.decimalPlaces,
     createdAt: now,
     updatedAt: now,
   };
@@ -316,7 +465,7 @@ export function createProject(name, currentProjects) {
   const nextProjects = [...currentProjects, newProject];
   writeProjectsIndex(nextProjects);
   writeActiveProjectId(id);
-  saveProjectFile(id, cleanName, [], {}, '');
+  saveProjectFile(id, cleanName, [], {}, '', initialSettings);
 
   return {
     projects: nextProjects,
@@ -325,6 +474,7 @@ export function createProject(name, currentProjects) {
       notes: [],
       variables: {},
       freeflowNotes: '',
+      settings: initialSettings,
     },
   };
 }
@@ -355,18 +505,29 @@ export function deleteProject(projectId, currentProjects, currentActiveId) {
 
   if (nextProjects.length === 0) {
     const now = Date.now();
+    const initialSettings = { ...DEFAULT_PROJECT_SETTINGS };
     const defaultProject = {
       id: 'default',
       name: 'Default Project',
       fileName: toFileSlug('Default Project'),
       noteCount: 0,
+      baseUnit: initialSettings.baseUnit,
+      precision: initialSettings.precision,
+      decimalPlaces: initialSettings.decimalPlaces,
       createdAt: now,
       updatedAt: now,
     };
     nextProjects = [defaultProject];
     writeProjectsIndex(nextProjects);
     writeActiveProjectId(defaultProject.id);
-    saveProjectFile(defaultProject.id, defaultProject.name, [], {}, '');
+    saveProjectFile(
+      defaultProject.id,
+      defaultProject.name,
+      [],
+      {},
+      '',
+      initialSettings
+    );
 
     return {
       projects: nextProjects,
@@ -375,6 +536,7 @@ export function deleteProject(projectId, currentProjects, currentActiveId) {
         notes: [],
         variables: {},
         freeflowNotes: '',
+        settings: initialSettings,
       },
     };
   }

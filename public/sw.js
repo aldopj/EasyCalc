@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pocket-calipers-v10';
+const CACHE_NAME = 'pocket-calipers-v15';
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', (event) => {
